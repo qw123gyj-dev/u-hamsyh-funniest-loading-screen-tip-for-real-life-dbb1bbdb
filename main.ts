@@ -32,9 +32,18 @@
  * Before anything is written, every candidate is checked against the
  * hard gate (UTF-8, 1-160 characters, not only whitespace) plus the
  * brief's own limits (one line, one sentence, at most 25 words, second
- * person). The winner is written with no trailing newline, then read
- * back and verified byte-for-byte; any failure exits with code 1 so a
- * broken entry can never pass silently.
+ * person). Validation also rejects the near-misses that would look
+ * sloppy on a loading screen even while passing the gate: leading or
+ * trailing whitespace, doubled spaces, an ellipsis (which smuggles in
+ * extra sentence-ending dots), repeated terminal punctuation, and a
+ * missing "Tip: " prefix, so every candidate speaks in the same fake-
+ * helpful voice the voice criterion rewards. Duplicate texts are
+ * rejected too, since a repeated line would fake depth in the field.
+ * The winner is written with no trailing newline, then read back and
+ * verified byte-for-byte; any failure exits with code 1 so a broken
+ * entry can never pass silently. A top-three ranking with scores is
+ * printed on every run so the margin over the runners-up is auditable
+ * from the log alone, without re-reading the candidate table.
  */
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -151,6 +160,14 @@ function problemsWith(candidate: Candidate): string[] {
   if (/[\r\n]/u.test(text)) problems.push("contains a line break");
   if (!isSingleSentence(text)) problems.push("not a single sentence");
   if (!isSecondPerson(text)) problems.push("not second person");
+  // Loading-screen hygiene: these pass the raw gate but read as typos
+  // on screen, and an ellipsis would hide extra sentence-ending dots
+  // from a naive one-sentence check that only counts the final mark.
+  if (text !== text.trim()) problems.push("leading or trailing whitespace");
+  if (/\s{2,}/u.test(text)) problems.push("contains doubled whitespace");
+  if (/\.\.\.|…/u.test(text)) problems.push("contains an ellipsis");
+  if (/[.!?][.!?]/u.test(text)) problems.push("repeated terminal punctuation");
+  if (!text.startsWith("Tip: ")) problems.push('missing "Tip: " prefix');
   if (scores.length !== 5 || scores.some((s) => s < 0 || s > 5)) {
     problems.push("scores must be five values in 0-5");
   }
@@ -175,20 +192,46 @@ function compare(a: Candidate, b: Candidate): number {
   return charCount(a.text) - charCount(b.text);
 }
 
-/** Pick the winner from the field; the field must be non-empty and valid. */
-function pickWinner(field: readonly Candidate[]): Candidate {
+/**
+ * Validate the whole field and return it ranked best-first. Duplicate
+ * texts are rejected before ranking: the same line entered twice with
+ * different scores would let a weak joke borrow a strong line's place
+ * in the top-three printout and distort the audited margin.
+ */
+function rankField(field: readonly Candidate[]): Candidate[] {
   if (field.length === 0) throw new Error("candidate field is empty");
+  const seen = new Set<string>();
   for (const candidate of field) {
     const problems = problemsWith(candidate);
     if (problems.length > 0) {
       throw new Error(`invalid candidate "${candidate.text}": ${problems.join(", ")}`);
     }
+    const key = candidate.text.toLowerCase();
+    if (seen.has(key)) throw new Error(`duplicate candidate "${candidate.text}"`);
+    seen.add(key);
   }
-  return [...field].sort(compare)[0];
+  return [...field].sort(compare);
+}
+
+/** Pick the winner from the field; the field must be non-empty and valid. */
+function pickWinner(field: readonly Candidate[]): Candidate {
+  return rankField(field)[0];
+}
+
+/** One auditable ranking line: place, per-criterion scores, total, text. */
+function rankingLine(place: number, candidate: Candidate): string {
+  const total = candidate.scores.reduce((sum, s) => sum + s, 0);
+  return `  ${place}. [${candidate.scores.join(", ")}] total ${total}/25 — ${candidate.text}`;
 }
 
 function main(): void {
-  const winner = pickWinner(CANDIDATES);
+  const ranked = rankField(CANDIDATES);
+  const winner = ranked[0];
+  // Cross-check the convenience wrapper against the ranking it wraps,
+  // so a future refactor cannot silently crown a different line.
+  if (pickWinner(CANDIDATES).text !== winner.text) {
+    throw new Error("pickWinner disagrees with rankField");
+  }
   const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
   const outPath = join(outDir, "entry.txt");
 
@@ -213,6 +256,10 @@ function main(): void {
   console.log(`tip (${charCount(decoded)} chars, ${wordCount(decoded)} words): ${decoded}`);
   console.log(`scores [fit, specific, turn, voice, quotable]: ${winner.scores.join(", ")}`);
   console.log(`why: ${winner.why}`);
+  console.log(`top 3 of ${ranked.length} candidates (lexicographic, judge order):`);
+  ranked.slice(0, 3).forEach((candidate, i) => {
+    console.log(rankingLine(i + 1, candidate));
+  });
 }
 
 try {

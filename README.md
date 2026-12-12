@@ -29,9 +29,15 @@ the judge is told to weigh the criteria.
 
 Before writing, every candidate is validated against the gate (UTF-8,
 1–160 characters, not only whitespace) and the brief (one line, one
-sentence, at most 25 words, second person). The winner is written with
-no trailing newline, then read back and verified byte-for-byte; any
-failure exits with code 1.
+sentence, at most 25 words, second person). Validation also rejects
+leading/trailing whitespace, doubled spaces, ellipses, repeated
+terminal punctuation, a missing `Tip: ` prefix, and duplicate texts —
+near-misses that would pass the raw gate but read as typos on a
+loading screen. The winner is written with no trailing newline, then
+read back and verified byte-for-byte; any failure exits with code 1.
+Each run also prints a top-three ranking with per-criterion scores and
+totals, so the winner's margin over the runners-up is auditable from
+the log alone.
 
 ## Run
 
